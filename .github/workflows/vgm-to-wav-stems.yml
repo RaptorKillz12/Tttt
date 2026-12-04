@@ -12,6 +12,8 @@ on:
     paths:
       - "**/*.vgm"
       - "**/*.VGM"
+      - "**/*.vgz"
+      - "**/*.VGZ"
       - ".github/workflows/vgm-to-wav-stems.yml"
 
 permissions:
@@ -30,7 +32,7 @@ jobs:
         shell: bash
         run: |
           find . -type f \\
-            \( -iname '*.vgm' \) \\
+            \( -iname '*.vgm' -o -iname '*.vgz' \) \\
             ! -path './.git/*' \\
             ! -path './gme2channels/*' \\
             -print0 > /tmp/vgm-files
@@ -39,7 +41,7 @@ jobs:
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
 
           if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No .vgm files were found anywhere in the repository."
+            echo "::error::No .vgm or .vgz files were found anywhere in the repository."
             exit 1
           fi
 
