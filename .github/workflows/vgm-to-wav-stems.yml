@@ -87,6 +87,17 @@ jobs:
             SAFE_BASE=$(basename "$RELATIVE" | sed 's/[^A-Za-z0-9._-]/_/g')
             echo "::group::Extracting $FILE"
 
+            # Render an unmuted reference mix so channel stems can be checked
+            # against the original song playback.
+            REF_WAV="$OUT_DIR/${SAFE_BASE}_FULL_MIX_REFERENCE.wav"
+            REF_ARGS=(--dump-wav --dump-path "$REF_WAV" -c General.SampleRate=44100 -c General.FadeTime=0 -c General.MaxLoops=2)
+            if "$VGMPLAY_BIN" "${REF_ARGS[@]}" "$FILE" </dev/null && test -s "$REF_WAV"; then
+              echo "Created reference mix $REF_WAV"
+            else
+              echo "::error::Failed to render reference mix for $FILE"
+              FAILED=$((FAILED + 1))
+            fi
+
             # Genesis YM2612: FM1-FM6 plus DAC (7 independently muteable outputs).
             for CH in 0 1 2 3 4 5 6; do
               case "$CH" in
@@ -106,7 +117,7 @@ jobs:
                 ARGS+=(-c "YM2612.MuteCh$M=$VALUE")
               done
               for M in 0 1 2 3; do ARGS+=(-c "SN76496.MuteCh$M=True"); done
-              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" && test -s "$WAV"; then
+              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" </dev/null && test -s "$WAV"; then
                 echo "Created $WAV"
               else
                 echo "::error::Failed to render $FILE channel $LABEL"
@@ -130,13 +141,48 @@ jobs:
                 [ "$M" -eq "$CH" ] && VALUE=False
                 ARGS+=(-c "SN76496.MuteCh$M=$VALUE")
               done
-              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" && test -s "$WAV"; then
+              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" </dev/null && test -s "$WAV"; then
                 echo "Created $WAV"
               else
                 echo "::error::Failed to render $FILE channel $LABEL"
                 FAILED=$((FAILED + 1))
               fi
             done
+
+            # Normalize every WAV to the VGM header's declared total sample
+            # count. This keeps every stem exactly aligned in Godot even if
+            # the player's loop/fade handling emits a few extra frames.
+            python3 - "$FILE" "$OUT_DIR" <<'PY'
+          import gzip, os, struct, sys, wave
+          source, out_dir = sys.argv[1], sys.argv[2]
+          opener = gzip.open if source.lower().endswith(".vgz") else open
+          with opener(source, "rb") as f:
+              header = f.read(0x40)
+          if len(header) < 0x20 or header[:4] != b"Vgm ":
+              raise SystemExit(f"Invalid VGM header: {source}")
+          target_frames = struct.unpack_from("<I", header, 0x18)[0]
+          if target_frames <= 0:
+              raise SystemExit(f"VGM has no valid total-sample count: {source}")
+          for filename in os.listdir(out_dir):
+              if not filename.lower().endswith(".wav"):
+                  continue
+              path = os.path.join(out_dir, filename)
+              with wave.open(path, "rb") as wav:
+                  params = wav.getparams()
+                  frames = wav.readframes(wav.getnframes())
+              if params.framerate != 44100 or params.nchannels != 2 or params.sampwidth != 2:
+                  raise SystemExit(f"Unexpected WAV format in {path}: {params}")
+              frame_bytes = params.nchannels * params.sampwidth
+              frames = frames[:target_frames * frame_bytes]
+              if len(frames) < target_frames * frame_bytes:
+                  frames += b"\\x00" * (target_frames * frame_bytes - len(frames))
+              temp = path + ".tmp"
+              with wave.open(temp, "wb") as wav:
+                  wav.setparams(params)
+                  wav.writeframes(frames)
+              os.replace(temp, path)
+              print(f"Aligned {filename} to {target_frames} frames ({target_frames / 44100:.3f}s)")
+          PY
 
             echo "::endgroup::"
           done < /tmp/vgm-files
