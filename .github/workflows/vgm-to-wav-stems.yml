@@ -38,12 +38,27 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential cmake git zlib1g-dev
+          sudo apt-get install -y build-essential cmake git zlib1g-dev libasound2-dev
 
       - name: Build VGMPlay with libvgm
         run: |
           git clone --depth 1 --recurse-submodules https://github.com/ValleyBell/vgmplay-libvgm.git
-          cmake -S vgmplay-libvgm -B vgmplay-libvgm/build -DCMAKE_BUILD_TYPE=Release
+          # Build and install the libvgm submodule first. VGMPlay's CMake
+          # configuration requires libvgm's generated package config.
+          cmake -S vgmplay-libvgm/libvgm -B vgmplay-libvgm/libvgm/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="$PWD/vgmplay-libvgm/libvgm/install" \
+            -DUSE_SANITIZERS=OFF \
+            -DBUILD_TESTS=OFF \
+            -DBUILD_PLAYER=OFF \
+            -DBUILD_VGM2WAV=OFF
+          cmake --build vgmplay-libvgm/libvgm/build --config Release --parallel 2
+          cmake --install vgmplay-libvgm/libvgm/build
+
+          cmake -S vgmplay-libvgm -B vgmplay-libvgm/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$PWD/vgmplay-libvgm/libvgm/install" \
+            -DMEDIA_CONTROLS=OFF
           cmake --build vgmplay-libvgm/build --config Release --parallel 2
           find vgmplay-libvgm/build -type f -executable -iname '*vgmplay*' -print
           BIN=$(find vgmplay-libvgm/build -type f -executable -name 'VGMPlay' -o -type f -executable -name 'vgmplay' | head -n 1)
