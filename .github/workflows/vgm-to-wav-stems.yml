@@ -175,7 +175,7 @@ jobs:
               frame_bytes = params.nchannels * params.sampwidth
               frames = frames[:target_frames * frame_bytes]
               if len(frames) < target_frames * frame_bytes:
-                  frames += b"\\x00" * (target_frames * frame_bytes - len(frames))
+                  frames += b"\x00" * (target_frames * frame_bytes - len(frames))
               temp = path + ".tmp"
               with wave.open(temp, "wb") as wav:
                   wav.setparams(params)
