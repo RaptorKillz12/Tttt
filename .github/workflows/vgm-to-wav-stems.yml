@@ -22,7 +22,6 @@ permissions:
 jobs:
   extract:
     runs-on: ubuntu-latest
-
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -31,24 +30,18 @@ jobs:
         id: scan
         shell: bash
         run: |
-          find . -type f \\
-            \( -iname '*.vgm' -o -iname '*.vgz' \) \\
-            ! -path './.git/*' \\
-            ! -path './gme2channels/*' \\
-            -print0 > /tmp/vgm-files
-
-          COUNT=$(tr -cd '\\0' < /tmp/vgm-files | wc -c)
+          find . -type f \( -iname '*.vgm' -o -iname '*.vgz' \) ! -path './.git/*' ! -path './gme2channels/*' -print0 > /tmp/vgm-files
+          COUNT=0
+          while IFS= read -r -d '' FILE; do
+            COUNT=$((COUNT + 1))
+            printf 'Found: %s\n' "$FILE"
+          done < /tmp/vgm-files
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
-
           if [ "$COUNT" -eq 0 ]; then
             echo "::error::No .vgm or .vgz files were found anywhere in the repository."
             exit 1
           fi
-
-          echo "Found $COUNT VGM file(s):"
-          while IFS= read -r -d '' FILE; do
-            printf ' - %s\\n' "$FILE"
-          done < /tmp/vgm-files
+          echo "Found $COUNT VGM file(s)."
 
       - name: Install build dependencies
         run: |
@@ -59,7 +52,6 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/unagi/gme2channels.git
           make -C gme2channels
-
           test -x gme2channels/gme2channels || {
             echo "::error::gme2channels executable was not produced."
             find gme2channels -maxdepth 3 -type f -executable -print
@@ -72,35 +64,23 @@ jobs:
         shell: bash
         run: |
           mkdir -p converted-wavs
-
           while IFS= read -r -d '' FILE; do
             RELATIVE="${FILE#./}"
-            RELATIVE="${RELATIVE#./}"
             RELATIVE="${RELATIVE%.*}"
             OUT_DIR="converted-wavs/$RELATIVE"
-
             mkdir -p "$OUT_DIR"
-
             echo "::group::${FILE}"
             ./gme2channels/gme2channels --info "$FILE"
-
-            ./gme2channels/gme2channels \\
-              --rate 44100 \\
-              --duration "$DURATION" \\
-              --fade 0 \\
-              "$FILE" "$OUT_DIR"
-
+            ./gme2channels/gme2channels --rate 44100 --duration "$DURATION" --fade 0 "$FILE" "$OUT_DIR"
             echo "Generated files:"
-            find "$OUT_DIR" -maxdepth 1 -type f -name '*.wav' -printf ' - %f\\n'
+            find "$OUT_DIR" -maxdepth 1 -type f -iname '*.wav' -print
             echo "::endgroup::"
           done < /tmp/vgm-files
-
           WAV_COUNT=$(find converted-wavs -type f -iname '*.wav' | wc -l)
           if [ "$WAV_COUNT" -eq 0 ]; then
             echo "::error::The extractor completed but produced no WAV files."
             exit 1
           fi
-
           echo "Created $WAV_COUNT channel WAV file(s)."
 
       - name: Upload channel WAV files
