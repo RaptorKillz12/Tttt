@@ -75,7 +75,10 @@ jobs:
           set -euo pipefail
           mkdir -p converted-wavs
 
+          FAILED=0
+          SONGS_DONE=0
           while IFS= read -r -d '' FILE; do
+            SONGS_DONE=$((SONGS_DONE + 1))
             RELATIVE="${FILE#./}"
             RELATIVE="${RELATIVE%.*}"
             OUT_DIR="converted-wavs/$RELATIVE"
@@ -103,9 +106,12 @@ jobs:
                 ARGS+=(-c "YM2612.MuteCh$M=$VALUE")
               done
               for M in 0 1 2 3; do ARGS+=(-c "SN76496.MuteCh$M=True"); done
-              "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE"
-              test -s "$WAV" || { echo "::error::Missing/empty output: $WAV"; exit 1; }
-              echo "Created $WAV"
+              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" && test -s "$WAV"; then
+                echo "Created $WAV"
+              else
+                echo "::error::Failed to render $FILE channel $LABEL"
+                FAILED=$((FAILED + 1))
+              fi
             done
 
             # Genesis SN76489 PSG: three tone channels plus noise.
@@ -124,20 +130,24 @@ jobs:
                 [ "$M" -eq "$CH" ] && VALUE=False
                 ARGS+=(-c "SN76496.MuteCh$M=$VALUE")
               done
-              "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE"
-              test -s "$WAV" || { echo "::error::Missing/empty output: $WAV"; exit 1; }
-              echo "Created $WAV"
+              if "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE" && test -s "$WAV"; then
+                echo "Created $WAV"
+              else
+                echo "::error::Failed to render $FILE channel $LABEL"
+                FAILED=$((FAILED + 1))
+              fi
             done
 
             echo "::endgroup::"
           done < /tmp/vgm-files
 
           WAV_COUNT=$(find converted-wavs -type f -iname '*.wav' | wc -l)
-          if [ "$WAV_COUNT" -eq 0 ]; then
-            echo "::error::No WAV files were produced."
+          echo "Processed $SONGS_DONE song file(s)."
+          echo "Created $WAV_COUNT individual chip-channel WAV file(s)."
+          if [ "$WAV_COUNT" -eq 0 ] || [ "$FAILED" -gt 0 ]; then
+            echo "::error::Extraction finished with $FAILED failed channel render(s). See the log above."
             exit 1
           fi
-          echo "Created $WAV_COUNT individual chip-channel WAV file(s)."
 
       - name: Upload individual channel WAV files
         uses: actions/upload-artifact@v4
