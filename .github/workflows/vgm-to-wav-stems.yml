@@ -23,15 +23,16 @@ jobs:
       - name: Find VGM files
         shell: bash
         run: |
-          find . -type f \\( -iname '*.vgm' -o -iname '*.vgz' \\) ! -path './.git/*' ! -path './vgmplay-libvgm/*' -print0 > /tmp/vgm-files
-          COUNT=$(tr -cd '\\0' < /tmp/vgm-files | wc -c)
+          find . -type f \( -iname '*.vgm' -o -iname '*.vgz' \) ! -path './.git/*' ! -path './vgmplay-libvgm/*' -print0 > /tmp/vgm-files
+          COUNT=0
+          while IFS= read -r -d '' FILE; do COUNT=$((COUNT + 1)); done < /tmp/vgm-files
           echo "Found $COUNT VGM/VGZ file(s)."
           if [ "$COUNT" -eq 0 ]; then
             echo "::error::No .vgm or .vgz files were found."
             exit 1
           fi
           while IFS= read -r -d '' FILE; do
-            printf '  %s\\n' "$FILE"
+            printf '  %s\n' "$FILE"
           done < /tmp/vgm-files
 
       - name: Install build dependencies
