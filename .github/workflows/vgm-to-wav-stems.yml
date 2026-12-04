@@ -1,13 +1,7 @@
-name: Extract VGM Channels to WAV
+name: Extract VGM Chip Channels to WAV
 
 on:
   workflow_dispatch:
-    inputs:
-      duration:
-        description: "Render duration in seconds"
-        required: true
-        default: "120"
-        type: string
   push:
     paths:
       - "**/*.vgm"
@@ -27,66 +21,112 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Find VGM files
-        id: scan
         shell: bash
         run: |
-          find . -type f \( -iname '*.vgm' -o -iname '*.vgz' \) ! -path './.git/*' ! -path './gme2channels/*' -print0 > /tmp/vgm-files
-          COUNT=0
-          while IFS= read -r -d '' FILE; do
-            COUNT=$((COUNT + 1))
-            printf 'Found: %s\n' "$FILE"
-          done < /tmp/vgm-files
-          echo "count=$COUNT" >> "$GITHUB_OUTPUT"
+          find . -type f \\( -iname '*.vgm' -o -iname '*.vgz' \\) ! -path './.git/*' ! -path './vgmplay-libvgm/*' -print0 > /tmp/vgm-files
+          COUNT=$(tr -cd '\\0' < /tmp/vgm-files | wc -c)
+          echo "Found $COUNT VGM/VGZ file(s)."
           if [ "$COUNT" -eq 0 ]; then
-            echo "::error::No .vgm or .vgz files were found anywhere in the repository."
+            echo "::error::No .vgm or .vgz files were found."
             exit 1
           fi
-          echo "Found $COUNT VGM file(s)."
+          while IFS= read -r -d '' FILE; do
+            printf '  %s\\n' "$FILE"
+          done < /tmp/vgm-files
 
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libgme-dev pkg-config
+          sudo apt-get install -y build-essential cmake git zlib1g-dev
 
-      - name: Build gme2channels
+      - name: Build VGMPlay with libvgm
         run: |
-          git clone --depth 1 https://github.com/unagi/gme2channels.git
-          make -C gme2channels
-          test -x gme2channels/gme2channels || {
-            echo "::error::gme2channels executable was not produced."
-            find gme2channels -maxdepth 3 -type f -executable -print
+          git clone --depth 1 --recurse-submodules https://github.com/ValleyBell/vgmplay-libvgm.git
+          cmake -S vgmplay-libvgm -B vgmplay-libvgm/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build vgmplay-libvgm/build --config Release --parallel 2
+          find vgmplay-libvgm/build -type f -executable -iname '*vgmplay*' -print
+          BIN=$(find vgmplay-libvgm/build -type f -executable -name 'VGMPlay' -o -type f -executable -name 'vgmplay' | head -n 1)
+          if [ -z "$BIN" ]; then
+            echo "::error::Could not find the built VGMPlay executable."
+            find vgmplay-libvgm/build -maxdepth 4 -type f -print
             exit 1
-          }
+          fi
+          echo "VGMPLAY_BIN=$PWD/$BIN" >> "$GITHUB_ENV"
 
-      - name: Render each VGM into separate channel WAVs
-        env:
-          DURATION: ${{ inputs.duration || '120' }}
+      - name: Render each YM2612 and SN76489 channel separately
         shell: bash
         run: |
+          set -euo pipefail
           mkdir -p converted-wavs
+
           while IFS= read -r -d '' FILE; do
             RELATIVE="${FILE#./}"
             RELATIVE="${RELATIVE%.*}"
             OUT_DIR="converted-wavs/$RELATIVE"
             mkdir -p "$OUT_DIR"
-            echo "::group::${FILE}"
-            ./gme2channels/gme2channels --info "$FILE"
-            ./gme2channels/gme2channels --rate 44100 --duration "$DURATION" --fade 0 "$FILE" "$OUT_DIR"
-            echo "Generated files:"
-            find "$OUT_DIR" -maxdepth 1 -type f -iname '*.wav' -print
+
+            SAFE_BASE=$(basename "$RELATIVE" | sed 's/[^A-Za-z0-9._-]/_/g')
+            echo "::group::Extracting $FILE"
+
+            # Genesis YM2612: FM1-FM6 plus DAC (7 independently muteable outputs).
+            for CH in 0 1 2 3 4 5 6; do
+              case "$CH" in
+                0) LABEL="YM2612_FM1" ;;
+                1) LABEL="YM2612_FM2" ;;
+                2) LABEL="YM2612_FM3" ;;
+                3) LABEL="YM2612_FM4" ;;
+                4) LABEL="YM2612_FM5" ;;
+                5) LABEL="YM2612_FM6" ;;
+                6) LABEL="YM2612_DAC" ;;
+              esac
+              WAV="$OUT_DIR/${SAFE_BASE}_${LABEL}.wav"
+              ARGS=(--dump-wav --dump-path "$WAV" -c General.SampleRate=44100 -c General.FadeTime=0 -c General.MaxLoops=2)
+              for M in 0 1 2 3 4 5 6; do
+                VALUE=True
+                [ "$M" -eq "$CH" ] && VALUE=False
+                ARGS+=(-c "YM2612.MuteCh$M=$VALUE")
+              done
+              for M in 0 1 2 3; do ARGS+=(-c "SN76496.MuteCh$M=True"); done
+              "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE"
+              test -s "$WAV" || { echo "::error::Missing/empty output: $WAV"; exit 1; }
+              echo "Created $WAV"
+            done
+
+            # Genesis SN76489 PSG: three tone channels plus noise.
+            for CH in 0 1 2 3; do
+              case "$CH" in
+                0) LABEL="SN76489_Tone1" ;;
+                1) LABEL="SN76489_Tone2" ;;
+                2) LABEL="SN76489_Tone3" ;;
+                3) LABEL="SN76489_Noise" ;;
+              esac
+              WAV="$OUT_DIR/${SAFE_BASE}_${LABEL}.wav"
+              ARGS=(--dump-wav --dump-path "$WAV" -c General.SampleRate=44100 -c General.FadeTime=0 -c General.MaxLoops=2)
+              for M in 0 1 2 3 4 5 6; do ARGS+=(-c "YM2612.MuteCh$M=True"); done
+              for M in 0 1 2 3; do
+                VALUE=True
+                [ "$M" -eq "$CH" ] && VALUE=False
+                ARGS+=(-c "SN76496.MuteCh$M=$VALUE")
+              done
+              "$VGMPLAY_BIN" "${ARGS[@]}" "$FILE"
+              test -s "$WAV" || { echo "::error::Missing/empty output: $WAV"; exit 1; }
+              echo "Created $WAV"
+            done
+
             echo "::endgroup::"
           done < /tmp/vgm-files
+
           WAV_COUNT=$(find converted-wavs -type f -iname '*.wav' | wc -l)
           if [ "$WAV_COUNT" -eq 0 ]; then
-            echo "::error::The extractor completed but produced no WAV files."
+            echo "::error::No WAV files were produced."
             exit 1
           fi
-          echo "Created $WAV_COUNT channel WAV file(s)."
+          echo "Created $WAV_COUNT individual chip-channel WAV file(s)."
 
-      - name: Upload channel WAV files
+      - name: Upload individual channel WAV files
         uses: actions/upload-artifact@v4
         with:
-          name: Genesis-VGM-Channel-WAVs
+          name: Genesis-Individual-Chip-Channels
           path: converted-wavs/
           if-no-files-found: error
           compression-level: 0
